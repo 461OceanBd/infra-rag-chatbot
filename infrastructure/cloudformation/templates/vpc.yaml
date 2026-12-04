@@ -1,0 +1,381 @@
+AWSTemplateFormatVersion: '2010-09-09'
+
+Description: VPC network for RAG Chatbot
+
+Resources:
+  # VPC
+  RagChatbotVpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.0.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-vpc'
+
+  # Subnets
+  PublicSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref RagChatbotVpc
+      CidrBlock: 10.0.1.0/24
+      AvailabilityZone: !Select [ 0, !GetAZs '' ]
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-public-a'
+
+  PublicSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref RagChatbotVpc
+      CidrBlock: 10.0.2.0/24
+      AvailabilityZone: !Select [ 1, !GetAZs '' ]
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-public-b'
+
+  AppPrivateSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref RagChatbotVpc
+      CidrBlock: 10.0.11.0/24
+      AvailabilityZone: !Select [ 0, !GetAZs '' ]
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-app-private-a'
+
+  AppPrivateSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref RagChatbotVpc
+      CidrBlock: 10.0.12.0/24
+      AvailabilityZone: !Select [ 1, !GetAZs '' ]
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-app-private-b'
+
+  DbPrivateSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref RagChatbotVpc
+      CidrBlock: 10.0.21.0/24
+      AvailabilityZone: !Select [ 0, !GetAZs '' ]
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-db-private-a'
+
+  DbPrivateSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref RagChatbotVpc
+      CidrBlock: 10.0.22.0/24
+      AvailabilityZone: !Select [ 1, !GetAZs '' ]
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-db-private-b'
+
+
+  # Internet Gateway
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-igw'
+
+  InternetGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref RagChatbotVpc
+      InternetGatewayId: !Ref InternetGateway
+
+
+  # Public Route Tables
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref RagChatbotVpc
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-public-rt'
+
+  PublicInternetRoute:
+    Type: AWS::EC2::Route
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnetARouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetA
+      RouteTableId: !Ref PublicRouteTable
+
+  PublicSubnetBRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetB
+      RouteTableId: !Ref PublicRouteTable
+
+
+  # Private Route Tables
+  AppPrivateRouteTableA:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref RagChatbotVpc
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-app-private-rt-a'
+
+  AppPrivateRouteTableB:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref RagChatbotVpc
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-app-private-rt-b'
+
+  DbPrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref RagChatbotVpc
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-db-private-rt'
+
+
+  AppPrivateSubnetARouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref AppPrivateSubnetA
+      RouteTableId: !Ref AppPrivateRouteTableA
+
+  AppPrivateSubnetBRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref AppPrivateSubnetB
+      RouteTableId: !Ref AppPrivateRouteTableB
+
+
+  DbPrivateSubnetARouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref DbPrivateSubnetA
+      RouteTableId: !Ref DbPrivateRouteTable
+
+  DbPrivateSubnetBRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref DbPrivateSubnetB
+      RouteTableId: !Ref DbPrivateRouteTable
+
+
+  # Elastic IP
+  NatGatewayEIPA:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-nat-eip-a'
+
+  NatGatewayEIPB:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-nat-eip-b'
+
+  # NAT Gateway
+  NatGatewayA:
+    Type: AWS::EC2::NatGateway
+    DependsOn:
+      - InternetGatewayAttachment
+      - PublicInternetRoute
+      - PublicSubnetARouteTableAssociation
+    Properties:
+      AllocationId: !GetAtt NatGatewayEIPA.AllocationId
+      SubnetId: !Ref PublicSubnetA
+      ConnectivityType: public
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-nat-a'
+
+  NatGatewayB:
+    Type: AWS::EC2::NatGateway
+    DependsOn:
+      - InternetGatewayAttachment
+      - PublicInternetRoute
+      - PublicSubnetBRouteTableAssociation
+    Properties:
+      AllocationId: !GetAtt NatGatewayEIPB.AllocationId
+      SubnetId: !Ref PublicSubnetB
+      ConnectivityType: public
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-nat-b'
+
+  AppPrivateInternetRouteA:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref AppPrivateRouteTableA
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !Ref NatGatewayA
+
+  AppPrivateInternetRouteB:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref AppPrivateRouteTableB
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !Ref NatGatewayB
+
+
+  # VPC Endpoints
+  S3VpcEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref RagChatbotVpc
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.s3'
+      VpcEndpointType: Gateway
+      RouteTableIds:
+        - !Ref AppPrivateRouteTableA
+        - !Ref AppPrivateRouteTableB
+
+  EcrApiVpcEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref RagChatbotVpc
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.ecr.api'
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds:
+        - !Ref AppPrivateSubnetA
+        - !Ref AppPrivateSubnetB
+      SecurityGroupIds:
+        - !Ref VpcEndpointsSecurityGroup
+
+  EcrDockerVpcEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref RagChatbotVpc
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.ecr.dkr'
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds:
+        - !Ref AppPrivateSubnetA
+        - !Ref AppPrivateSubnetB
+      SecurityGroupIds:
+        - !Ref VpcEndpointsSecurityGroup
+
+
+  # Security Groups
+  VpcEndpointsSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow HTTPS traffic to VPC endpoints
+      VpcId: !Ref RagChatbotVpc
+      SecurityGroupIngress:
+        - Description: Allow HTTPS from application subnets
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 10.0.11.0/24
+        - Description: Allow HTTPS from application subnets
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 10.0.12.0/24
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-vpc-endpoints-sg'
+
+  CloudWatchLogsVpcEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref RagChatbotVpc
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.logs'
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds:
+        - !Ref AppPrivateSubnetA
+        - !Ref AppPrivateSubnetB
+      SecurityGroupIds:
+        - !Ref VpcEndpointsSecurityGroup
+
+  SecretsManagerVpcEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref RagChatbotVpc
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.secretsmanager'
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds:
+        - !Ref AppPrivateSubnetA
+        - !Ref AppPrivateSubnetB
+      SecurityGroupIds:
+        - !Ref VpcEndpointsSecurityGroup
+
+  EcsTasksSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security group for ECS tasks
+      VpcId: !Ref RagChatbotVpc
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-ecs-tasks-sg'
+
+# Outputs
+Outputs:
+  VpcId:
+    Description: ID of the RAG Chatbot VPC
+    Value: !Ref RagChatbotVpc
+    Export:
+      Name: rag-chatbot-vpc-id
+
+  PublicSubnetAId:
+    Description: ID of public subnet A
+    Value: !Ref PublicSubnetA
+    Export:
+      Name: rag-chatbot-public-subnet-a-id
+
+  PublicSubnetBId:
+    Description: ID of public subnet B
+    Value: !Ref PublicSubnetB
+    Export:
+      Name: rag-chatbot-public-subnet-b-id
+
+  AppPrivateSubnetAId:
+    Description: ID of application private subnet A
+    Value: !Ref AppPrivateSubnetA
+    Export:
+      Name: rag-chatbot-app-private-subnet-a-id
+
+  AppPrivateSubnetBId:
+    Description: ID of application private subnet B
+    Value: !Ref AppPrivateSubnetB
+    Export:
+      Name: rag-chatbot-app-private-subnet-b-id
+
+  DbPrivateSubnetAId:
+    Description: ID of database private subnet A
+    Value: !Ref DbPrivateSubnetA
+    Export:
+      Name: rag-chatbot-db-private-subnet-a-id
+
+  DbPrivateSubnetBId:
+    Description: ID of database private subnet B
+    Value: !Ref DbPrivateSubnetB
+    Export:
+      Name: rag-chatbot-db-private-subnet-b-id
+
+  EcsTasksSecurityGroupId:
+    Description: Security Group ID for ECS tasks
+    Value: !GetAtt EcsTasksSecurityGroup.GroupId
+    Export:
+      Name: rag-chatbot-ecs-security-group-id

@@ -1,0 +1,29 @@
+
+AWSTemplateFormatVersion: '2010-09-09'
+
+Description: ECR repository for RAG Chatbot
+
+Resources:
+  RagChatbotRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: rag-chatbot
+      ImageTagMutability: IMMUTABLE
+      EmptyOnDelete: true # for testing
+
+  EcrRegistryScanningConfiguration:
+    Type: AWS::ECR::RegistryScanningConfiguration
+    Properties:
+      ScanType: BASIC
+      Rules:
+        - ScanFrequency: SCAN_ON_PUSH
+          RepositoryFilters:
+            - Filter: rag-chatbot
+              FilterType: WILDCARD
+
+Outputs:
+  RagChatbotRepositoryUri:
+    Description: URI of the ECR repository
+    Value: !GetAtt RagChatbotRepository.RepositoryUri
+    Export:
+      Name: rag-chatbot-ecr-repository-uri

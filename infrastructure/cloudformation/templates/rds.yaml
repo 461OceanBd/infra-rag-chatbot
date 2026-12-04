@@ -1,0 +1,107 @@
+AWSTemplateFormatVersion: '2010-09-09'
+
+Description: RDS PostgreSQL for RAG Chatbot
+
+Resources:
+
+  RagChatbotDBSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: Private subnets for RAG Chatbot database
+      SubnetIds:
+        - !ImportValue rag-chatbot-db-private-subnet-a-id
+        - !ImportValue rag-chatbot-db-private-subnet-b-id
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-db-subnet-group'
+
+  RagChatbotRDSSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow PostgreSQL access from ECS
+      VpcId: !ImportValue rag-chatbot-vpc-id
+      SecurityGroupIngress:
+        - Description: Allow PostgreSQL from ECS tasks
+          IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          SourceSecurityGroupId: !ImportValue rag-chatbot-ecs-security-group-id
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-rds-sg'
+
+  RagChatbotDatabase:
+    Type: AWS::RDS::DBInstance
+    # DeletionPolicy: Snapshot - delete for testing
+    DeletionPolicy: Delete
+    # UpdateReplacePolicy: Snapshot
+    UpdateReplacePolicy: Delete
+    Properties:
+      Engine: postgres
+      EngineVersion: '16.15'
+
+      DBInstanceIdentifier: rag-chatbot-db
+      DBInstanceClass: db.t4g.micro
+
+      AllocatedStorage: 20
+      StorageType: gp3
+      StorageEncrypted: true
+
+      DBName: ragchatbot
+      MasterUsername: rag_admin
+      ManageMasterUserPassword: true
+
+      DBSubnetGroupName: !Ref RagChatbotDBSubnetGroup
+      VPCSecurityGroups:
+        - !GetAtt RagChatbotRDSSecurityGroup.GroupId
+
+      PubliclyAccessible: false
+      MultiAZ: false
+
+      # BackupRetentionPeriod: 7 - for testing
+      BackupRetentionPeriod: 1
+      AutoMinorVersionUpgrade: true
+
+      # DeletionProtection: true - for testing
+      DeletionProtection: false
+
+  RagChatbotAppDatabaseSecret:
+    Type: AWS::SecretsManager::Secret
+    # DeletionPolicy: Retain
+    DeletionPolicy: Delete
+    # UpdateReplacePolicy: Retain
+    UpdateReplacePolicy: Delete
+    Properties:
+      Name: rag-chatbot/database/app
+      Description: Credentials for the RAG Chatbot application database user
+      GenerateSecretString:
+        SecretStringTemplate: '{"username": "rag_app"}'
+        GenerateStringKey: password
+        PasswordLength: 32
+        ExcludePunctuation: true
+
+
+Outputs:
+  DatabaseEndpointAddress:
+    Description: RDS endpoint hostname
+    Value: !GetAtt RagChatbotDatabase.Endpoint.Address
+    Export:
+      Name: rag-chatbot-db-endpoint-address
+
+  DatabaseEndpointPort:
+    Description: RDS PostgreSQL port
+    Value: !GetAtt RagChatbotDatabase.Endpoint.Port
+    Export:
+      Name: rag-chatbot-db-endpoint-port
+
+  DatabaseMasterSecretArn:
+    Description: ARN of the RDS managed master secret
+    Value: !GetAtt RagChatbotDatabase.MasterUserSecret.SecretArn
+    Export:
+      Name: rag-chatbot-db-master-secret-arn
+
+  AppDatabaseSecretArn:
+    Description: ARN of the application database secret
+    Value: !Ref RagChatbotAppDatabaseSecret
+    Export:
+      Name: rag-chatbot-app-db-secret-arn

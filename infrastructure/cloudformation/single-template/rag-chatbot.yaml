@@ -1,0 +1,719 @@
+AWSTemplateFormatVersion: '2010-09-09'
+
+Description: RAG Chatbot - VPC, S3, ECR, RDS PostgreSQL, IAM and ECS Fargate
+
+Parameters:
+  DesiredCount:
+    Type: Number
+    Default: 0
+    MinValue: 0
+    Description: Keep 0 on first deploy. Set to 1 once the image is pushed and the DB user exists.
+
+  ImageTag:
+    Type: String
+    Default: v1
+    Description: Tag of the image in the rag-chatbot ECR repository
+
+Resources:
+  # ============================================================
+  # 1. NETWORK - VPC and subnets
+  # ============================================================
+  RagChatbotVpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.0.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-vpc'
+
+  PublicSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref RagChatbotVpc
+      CidrBlock: 10.0.1.0/24
+      AvailabilityZone: !Select [0, !GetAZs '']
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-public-a'
+
+  PublicSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref RagChatbotVpc
+      CidrBlock: 10.0.2.0/24
+      AvailabilityZone: !Select [1, !GetAZs '']
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-public-b'
+
+  AppPrivateSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref RagChatbotVpc
+      CidrBlock: 10.0.11.0/24
+      AvailabilityZone: !Select [0, !GetAZs '']
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-app-private-a'
+
+  AppPrivateSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref RagChatbotVpc
+      CidrBlock: 10.0.12.0/24
+      AvailabilityZone: !Select [1, !GetAZs '']
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-app-private-b'
+
+  DbPrivateSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref RagChatbotVpc
+      CidrBlock: 10.0.21.0/24
+      AvailabilityZone: !Select [0, !GetAZs '']
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-db-private-a'
+
+  DbPrivateSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref RagChatbotVpc
+      CidrBlock: 10.0.22.0/24
+      AvailabilityZone: !Select [1, !GetAZs '']
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-db-private-b'
+
+  # ============================================================
+  # 2. NETWORK - Internet Gateway and NAT Gateways
+  # ============================================================
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-igw'
+
+  InternetGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref RagChatbotVpc
+      InternetGatewayId: !Ref InternetGateway
+
+  NatGatewayEIPA:
+    Type: AWS::EC2::EIP
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      Domain: vpc
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-nat-eip-a'
+
+  NatGatewayEIPB:
+    Type: AWS::EC2::EIP
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      Domain: vpc
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-nat-eip-b'
+
+  NatGatewayA:
+    Type: AWS::EC2::NatGateway
+    DependsOn:
+      - PublicInternetRoute
+      - PublicSubnetARouteTableAssociation
+    Properties:
+      AllocationId: !GetAtt NatGatewayEIPA.AllocationId
+      SubnetId: !Ref PublicSubnetA
+      ConnectivityType: public
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-nat-a'
+
+  NatGatewayB:
+    Type: AWS::EC2::NatGateway
+    DependsOn:
+      - PublicInternetRoute
+      - PublicSubnetBRouteTableAssociation
+    Properties:
+      AllocationId: !GetAtt NatGatewayEIPB.AllocationId
+      SubnetId: !Ref PublicSubnetB
+      ConnectivityType: public
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-nat-b'
+
+  # ============================================================
+  # 3. NETWORK - Route tables
+  # ============================================================
+  # Public
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref RagChatbotVpc
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-public-rt'
+
+  PublicInternetRoute:
+    Type: AWS::EC2::Route
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnetARouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetA
+      RouteTableId: !Ref PublicRouteTable
+
+  PublicSubnetBRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetB
+      RouteTableId: !Ref PublicRouteTable
+
+  # Application (private)
+  AppPrivateRouteTableA:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref RagChatbotVpc
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-app-private-rt-a'
+
+  AppPrivateRouteTableB:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref RagChatbotVpc
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-app-private-rt-b'
+
+  AppPrivateInternetRouteA:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref AppPrivateRouteTableA
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !Ref NatGatewayA
+
+  AppPrivateInternetRouteB:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref AppPrivateRouteTableB
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !Ref NatGatewayB
+
+  AppPrivateSubnetARouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref AppPrivateSubnetA
+      RouteTableId: !Ref AppPrivateRouteTableA
+
+  AppPrivateSubnetBRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref AppPrivateSubnetB
+      RouteTableId: !Ref AppPrivateRouteTableB
+
+  # Database (private)
+  DbPrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref RagChatbotVpc
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-db-private-rt'
+
+  DbPrivateSubnetARouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref DbPrivateSubnetA
+      RouteTableId: !Ref DbPrivateRouteTable
+
+  DbPrivateSubnetBRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref DbPrivateSubnetB
+      RouteTableId: !Ref DbPrivateRouteTable
+
+  # ============================================================
+  # 4. SECURITY GROUPS
+  # ============================================================
+  EcsTasksSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security group for ECS tasks
+      VpcId: !Ref RagChatbotVpc
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-ecs-tasks-sg'
+
+  VpcEndpointsSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow HTTPS traffic to VPC endpoints
+      VpcId: !Ref RagChatbotVpc
+      SecurityGroupIngress:
+        - Description: Allow HTTPS from application subnet A
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 10.0.11.0/24
+        - Description: Allow HTTPS from application subnet B
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 10.0.12.0/24
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-vpc-endpoints-sg'
+
+  RagChatbotRDSSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow PostgreSQL access from ECS
+      VpcId: !Ref RagChatbotVpc
+      SecurityGroupIngress:
+        - Description: Allow PostgreSQL from ECS tasks
+          IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          SourceSecurityGroupId: !GetAtt EcsTasksSecurityGroup.GroupId
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-rds-sg'
+
+  # ============================================================
+  # 5. VPC ENDPOINTS
+  # ============================================================
+  S3VpcEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref RagChatbotVpc
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.s3'
+      VpcEndpointType: Gateway
+      RouteTableIds:
+        - !Ref AppPrivateRouteTableA
+        - !Ref AppPrivateRouteTableB
+
+  EcrApiVpcEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref RagChatbotVpc
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.ecr.api'
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds:
+        - !Ref AppPrivateSubnetA
+        - !Ref AppPrivateSubnetB
+      SecurityGroupIds:
+        - !Ref VpcEndpointsSecurityGroup
+
+  EcrDockerVpcEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref RagChatbotVpc
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.ecr.dkr'
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds:
+        - !Ref AppPrivateSubnetA
+        - !Ref AppPrivateSubnetB
+      SecurityGroupIds:
+        - !Ref VpcEndpointsSecurityGroup
+
+  CloudWatchLogsVpcEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref RagChatbotVpc
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.logs'
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds:
+        - !Ref AppPrivateSubnetA
+        - !Ref AppPrivateSubnetB
+      SecurityGroupIds:
+        - !Ref VpcEndpointsSecurityGroup
+
+  SecretsManagerVpcEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref RagChatbotVpc
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.secretsmanager'
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds:
+        - !Ref AppPrivateSubnetA
+        - !Ref AppPrivateSubnetB
+      SecurityGroupIds:
+        - !Ref VpcEndpointsSecurityGroup
+
+  # ============================================================
+  # 6. STORAGE - S3
+  # ============================================================
+  DocumentsBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Delete # for testing
+    UpdateReplacePolicy: Delete # for testing
+    Properties:
+      BucketName: !Sub '${AWS::StackName}-documents'
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      VersioningConfiguration:
+        Status: Enabled
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-documents'
+
+  DocumentsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref DocumentsBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !GetAtt DocumentsBucket.Arn
+              - !Sub '${DocumentsBucket.Arn}/*'
+            Condition:
+              Bool:
+                'aws:SecureTransport': 'false'
+
+  # ============================================================
+  # 7. CONTAINER REGISTRY - ECR
+  # ============================================================
+  RagChatbotRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: rag-chatbot
+      ImageTagMutability: IMMUTABLE
+      EmptyOnDelete: true # for testing
+
+  # Applies to the whole ECR registry (account + region)
+  EcrRegistryScanningConfiguration:
+    Type: AWS::ECR::RegistryScanningConfiguration
+    Properties:
+      ScanType: BASIC
+      Rules:
+        - ScanFrequency: SCAN_ON_PUSH
+          RepositoryFilters:
+            - Filter: rag-chatbot
+              FilterType: WILDCARD
+
+  # ============================================================
+  # 8. DATABASE - RDS PostgreSQL
+  # ============================================================
+  RagChatbotDBSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: Private subnets for RAG Chatbot database
+      SubnetIds:
+        - !Ref DbPrivateSubnetA
+        - !Ref DbPrivateSubnetB
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-db-subnet-group'
+
+  RagChatbotDatabase:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Delete # for testing (prod: Snapshot)
+    UpdateReplacePolicy: Delete # for testing (prod: Snapshot)
+    Properties:
+      Engine: postgres
+      EngineVersion: '16.15'
+      DBInstanceIdentifier: rag-chatbot-db
+      DBInstanceClass: db.t4g.micro
+      AllocatedStorage: 20
+      StorageType: gp3
+      StorageEncrypted: true
+      DBName: ragchatbot
+      MasterUsername: rag_admin
+      ManageMasterUserPassword: true
+      DBSubnetGroupName: !Ref RagChatbotDBSubnetGroup
+      VPCSecurityGroups:
+        - !GetAtt RagChatbotRDSSecurityGroup.GroupId
+      PubliclyAccessible: false
+      MultiAZ: false
+      BackupRetentionPeriod: 1 # for testing (prod: 7)
+      AutoMinorVersionUpgrade: true
+      DeletionProtection: false # for testing (prod: true)
+
+  # ============================================================
+  # 9. SECRETS
+  # ============================================================
+  RagChatbotAppDatabaseSecret:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Delete # for testing (prod: Retain)
+    UpdateReplacePolicy: Delete # for testing (prod: Retain)
+    Properties:
+      Name: rag-chatbot/database/app
+      Description: Credentials for the RAG Chatbot application database user
+      GenerateSecretString:
+        SecretStringTemplate: '{"username": "rag_app"}'
+        GenerateStringKey: password
+        PasswordLength: 32
+        ExcludePunctuation: true
+
+  # ============================================================
+  # 10. IAM ROLES
+  # ============================================================
+  SpringBootTaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${AWS::StackName}-springboot-task-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: S3DocumentsAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:DeleteObject
+                Resource: !Sub '${DocumentsBucket.Arn}/*'
+              - Effect: Allow
+                Action:
+                  - s3:ListBucket
+                Resource: !GetAtt DocumentsBucket.Arn
+
+  ECSExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${AWS::StackName}-ecs-execution-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+      Policies:
+        - PolicyName: ReadRagChatbotDatabaseSecret
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                Resource: !Ref RagChatbotAppDatabaseSecret
+        - PolicyName: ReadAnthropicSecret
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                Resource:
+                  - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:rag-chatbot/anthropic-*'
+
+  # ============================================================
+  # 11. COMPUTE - ECS Fargate
+  # ============================================================
+  RagChatbotLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete # for testing (prod: Retain)
+    UpdateReplacePolicy: Delete # for testing (prod: Retain)
+    Properties:
+      LogGroupName: /ecs/rag-chatbot
+      RetentionInDays: 14
+
+  RagChatbotECSCluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: rag-chatbot-cluster
+      Tags:
+        - Key: Name
+          Value: rag-chatbot-cluster
+
+  RagChatbotTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: rag-chatbot
+      RequiresCompatibilities:
+        - FARGATE
+      NetworkMode: awsvpc
+      Cpu: '512'
+      Memory: '1024'
+      ExecutionRoleArn: !GetAtt ECSExecutionRole.Arn
+      TaskRoleArn: !GetAtt SpringBootTaskRole.Arn
+      ContainerDefinitions:
+        - Name: rag-chatbot
+          Image: !Sub '${RagChatbotRepository.RepositoryUri}:${ImageTag}'
+          Essential: true
+          PortMappings:
+            - ContainerPort: 8080
+              Protocol: tcp
+          Environment:
+            - Name: SPRING_DATASOURCE_URL
+              Value: !Sub 'jdbc:postgresql://${RagChatbotDatabase.Endpoint.Address}:${RagChatbotDatabase.Endpoint.Port}/ragchatbot'
+            - Name: SPRING_DATASOURCE_USERNAME
+              Value: rag_app
+            - Name: SPRING_PROFILES_ACTIVE
+              Value: prod
+          Secrets:
+            - Name: SPRING_DATASOURCE_PASSWORD
+              ValueFrom: !Sub '${RagChatbotAppDatabaseSecret}:password::'
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref RagChatbotLogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: springboot
+
+  RagChatbotECSService:
+    Type: AWS::ECS::Service
+    DependsOn:
+      - AppPrivateInternetRouteA
+      - AppPrivateInternetRouteB
+      - AppPrivateSubnetARouteTableAssociation
+      - AppPrivateSubnetBRouteTableAssociation
+      - S3VpcEndpoint
+      - EcrApiVpcEndpoint
+      - EcrDockerVpcEndpoint
+      - CloudWatchLogsVpcEndpoint
+      - SecretsManagerVpcEndpoint
+    Properties:
+      ServiceName: rag-chatbot-service
+      Cluster: !Ref RagChatbotECSCluster
+      TaskDefinition: !Ref RagChatbotTaskDefinition
+      DesiredCount: !Ref DesiredCount
+      LaunchType: FARGATE
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: DISABLED
+          Subnets:
+            - !Ref AppPrivateSubnetA
+            - !Ref AppPrivateSubnetB
+          SecurityGroups:
+            - !GetAtt EcsTasksSecurityGroup.GroupId
+
+# ============================================================
+# OUTPUTS
+# ============================================================
+Outputs:
+  VpcId:
+    Description: ID of the RAG Chatbot VPC
+    Value: !Ref RagChatbotVpc
+    Export:
+      Name: rag-chatbot-vpc-id
+
+  PublicSubnetAId:
+    Description: ID of public subnet A
+    Value: !Ref PublicSubnetA
+    Export:
+      Name: rag-chatbot-public-subnet-a-id
+
+  PublicSubnetBId:
+    Description: ID of public subnet B
+    Value: !Ref PublicSubnetB
+    Export:
+      Name: rag-chatbot-public-subnet-b-id
+
+  AppPrivateSubnetAId:
+    Description: ID of application private subnet A
+    Value: !Ref AppPrivateSubnetA
+    Export:
+      Name: rag-chatbot-app-private-subnet-a-id
+
+  AppPrivateSubnetBId:
+    Description: ID of application private subnet B
+    Value: !Ref AppPrivateSubnetB
+    Export:
+      Name: rag-chatbot-app-private-subnet-b-id
+
+  DbPrivateSubnetAId:
+    Description: ID of database private subnet A
+    Value: !Ref DbPrivateSubnetA
+    Export:
+      Name: rag-chatbot-db-private-subnet-a-id
+
+  DbPrivateSubnetBId:
+    Description: ID of database private subnet B
+    Value: !Ref DbPrivateSubnetB
+    Export:
+      Name: rag-chatbot-db-private-subnet-b-id
+
+  EcsTasksSecurityGroupId:
+    Description: Security Group ID for ECS tasks
+    Value: !GetAtt EcsTasksSecurityGroup.GroupId
+    Export:
+      Name: rag-chatbot-ecs-security-group-id
+
+  DocumentsBucketArn:
+    Description: ARN of the documents S3 bucket
+    Value: !GetAtt DocumentsBucket.Arn
+    Export:
+      Name: rag-chatbot-documents-bucket-arn
+
+  RagChatbotRepositoryUri:
+    Description: URI of the ECR repository
+    Value: !GetAtt RagChatbotRepository.RepositoryUri
+    Export:
+      Name: rag-chatbot-ecr-repository-uri
+
+  DatabaseEndpointAddress:
+    Description: RDS endpoint hostname
+    Value: !GetAtt RagChatbotDatabase.Endpoint.Address
+    Export:
+      Name: rag-chatbot-db-endpoint-address
+
+  DatabaseEndpointPort:
+    Description: RDS PostgreSQL port
+    Value: !GetAtt RagChatbotDatabase.Endpoint.Port
+    Export:
+      Name: rag-chatbot-db-endpoint-port
+
+  DatabaseMasterSecretArn:
+    Description: ARN of the RDS managed master secret
+    Value: !GetAtt RagChatbotDatabase.MasterUserSecret.SecretArn
+    Export:
+      Name: rag-chatbot-db-master-secret-arn
+
+  AppDatabaseSecretArn:
+    Description: ARN of the application database secret
+    Value: !Ref RagChatbotAppDatabaseSecret
+    Export:
+      Name: rag-chatbot-app-db-secret-arn
+
+  SpringBootTaskRoleArn:
+    Description: ARN of the Spring Boot ECS task role
+    Value: !GetAtt SpringBootTaskRole.Arn
+    Export:
+      Name: rag-chatbot-springboot-task-role-arn
+
+  ECSExecutionRoleArn:
+    Description: ARN of the ECS task execution role
+    Value: !GetAtt ECSExecutionRole.Arn
+    Export:
+      Name: rag-chatbot-ecs-execution-role-arn

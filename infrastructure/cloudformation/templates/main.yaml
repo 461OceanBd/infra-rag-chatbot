@@ -1,0 +1,7 @@
+AWSTemplateFormatVersion: '2010-09-09'
+
+Description: Main CloudFormation template for RAG Chatbot infrastructure
+
+Resources:
+  Placeholder:
+    Type: AWS::CloudFormation::WaitConditionHandle

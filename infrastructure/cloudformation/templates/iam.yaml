@@ -1,0 +1,87 @@
+AWSTemplateFormatVersion: '2010-09-09'
+
+Description: IAM permissions for RAG Chatbot
+
+Resources:
+  SpringBootTaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${AWS::StackName}-springboot-task-role'
+
+      # trust policy. Defines which AWS service can assume this role (ECS Tasks)
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+
+      Policies:
+        - PolicyName: S3DocumentsAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:DeleteObject
+                Resource:
+                  - !Join
+                    - ''
+                    - - !ImportValue rag-chatbot-documents-bucket-arn
+                      - '/*'
+
+              - Effect: Allow
+                Action:
+                  - s3:ListBucket
+                Resource: !ImportValue rag-chatbot-documents-bucket-arn
+
+  ECSExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${AWS::StackName}-ecs-execution-role'
+
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+
+      Policies:
+        - PolicyName: ReadRagChatbotDatabaseSecret
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                Resource: !ImportValue rag-chatbot-app-db-secret-arn
+        - PolicyName: ReadAnthropicSecret
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                Resource:
+                  - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:rag-chatbot/anthropic-*'
+
+Outputs:
+  SpringBootTaskRoleArn:
+    Description: ARN of the Spring Boot ECS task role
+    Value: !GetAtt SpringBootTaskRole.Arn
+    Export:
+      Name: rag-chatbot-springboot-task-role-arn
+
+  ECSExecutionRoleArn:
+    Description: ARN of the ECS task execution role
+    Value: !GetAtt ECSExecutionRole.Arn
+    Export:
+      Name: rag-chatbot-ecs-execution-role-arn

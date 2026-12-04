@@ -1,0 +1,95 @@
+AWSTemplateFormatVersion: '2010-09-09'
+
+Description: ECS infrastructure for RAG Chatbot
+
+Resources:
+
+  RagChatbotECSCluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: rag-chatbot-cluster
+      Tags:
+        - Key: Name
+          Value: rag-chatbot-cluster
+
+  RagChatbotTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: rag-chatbot
+      RequiresCompatibilities:
+        - FARGATE
+      NetworkMode: awsvpc
+
+      Cpu: '512'
+      Memory: '1024'
+
+      ExecutionRoleArn: !ImportValue rag-chatbot-ecs-execution-role-arn
+      TaskRoleArn: !ImportValue rag-chatbot-springboot-task-role-arn
+
+      ContainerDefinitions:
+        - Name: rag-chatbot
+          Image: !Sub
+            - '${RepositoryUri}:v1'
+            - RepositoryUri: !ImportValue rag-chatbot-ecr-repository-uri
+          Essential: true
+          PortMappings:
+            - ContainerPort: 8080
+              Protocol: tcp
+
+          Environment:
+            - Name: SPRING_DATASOURCE_URL
+              Value: !Sub
+                - 'jdbc:postgresql://${DatabaseEndpoint}:${DatabasePort}/ragchatbot'
+                - DatabaseEndpoint: !ImportValue rag-chatbot-db-endpoint-address
+                  DatabasePort: !ImportValue rag-chatbot-db-endpoint-port
+
+            - Name: SPRING_DATASOURCE_USERNAME
+              Value: rag_app
+
+            - Name: SPRING_PROFILES_ACTIVE
+              Value: prod
+
+          Secrets:
+            - Name: SPRING_DATASOURCE_PASSWORD
+              ValueFrom: !Sub
+                - '${SecretArn}:password::'
+                - SecretArn: !ImportValue rag-chatbot-app-db-secret-arn
+
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: /ecs/rag-chatbot
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: springboot
+              # awslogs-create-group: 'true'
+
+  RagChatbotLogGroup:
+    Type: AWS::Logs::LogGroup
+    # DeletionPolicy: Retain - for testing
+    DeletionPolicy: Delete
+    # UpdateReplacePolicy: Retain
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName: /ecs/rag-chatbot
+      RetentionInDays: 14
+
+  RagChatbotECSService:
+    Type: AWS::ECS::Service
+    DependsOn:
+      - RagChatbotLogGroup
+    Properties:
+      ServiceName: rag-chatbot-service
+      Cluster: !Ref RagChatbotECSCluster
+      TaskDefinition: !Ref RagChatbotTaskDefinition
+
+      DesiredCount: 1
+      LaunchType: FARGATE
+
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: DISABLED
+          Subnets:
+            - !ImportValue rag-chatbot-app-private-subnet-a-id
+            - !ImportValue rag-chatbot-app-private-subnet-b-id
+          SecurityGroups:
+            - !ImportValue rag-chatbot-ecs-security-group-id

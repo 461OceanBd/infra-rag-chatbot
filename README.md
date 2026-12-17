@@ -4,7 +4,7 @@ Documentation de l'infrastructure AWS définie avec AWS CloudFormation
 pour le projet **RAG Chatbot**.
 
 > **État du document :** décrit les six templates CloudFormation
-> préparés dans `infrastructure/cloudformation/`. Les ressources ne sont
+> préparés dans `templates/`. Les ressources ne sont
 > pas nécessairement déployées.
 >
 > **Région prévue :** `ca-central-1` (Canada Central / Montréal).
@@ -13,6 +13,23 @@ pour le projet **RAG Chatbot**.
 > réaliste de production, mais le déploiement actuel est prévu pour un
 > test temporaire. Les ressources réseau (notamment les NAT Gateways et
 > les VPC Endpoints) sont facturées tant qu'elles existent.
+
+![Diagramme des ressources AWS](docs/resources-diagram.png)
+
+## Structure du dépôt
+
+```
+.
+├── README.md
+├── docs/
+│   ├── architecture.md          # Description détaillée de l'architecture
+│   └── resources-diagram.png    # Diagramme des ressources
+├── templates/                   # Templates CloudFormation (une stack par fichier)
+└── single-template/
+    └── rag-chatbot.yaml         # Version en un seul template
+```
+
+Pour le détail de l'architecture, voir [docs/architecture.md](docs/architecture.md).
 
 ------------------------------------------------------------------------
 
@@ -440,10 +457,10 @@ aws configure get region
 La région cible de cette documentation est `ca-central-1`. Les commandes
 de déploiement la précisent explicitement afin d'éviter toute ambiguïté.
 
-Vérifier que le dossier des templates existe :
+Se placer dans le dossier des templates :
 
 ``` bash
-cd infrastructure/cloudformation
+cd templates
 ```
 
 ------------------------------------------------------------------------
@@ -453,7 +470,7 @@ cd infrastructure/cloudformation
 Les commandes suivantes créent réellement des ressources AWS et peuvent
 déclencher une facturation.
 
-Depuis `infrastructure/cloudformation/` :
+Depuis `templates/` :
 
 ``` bash
 aws cloudformation deploy --template-file vpc.yaml --stack-name rag-chatbot-vpc --region ca-central-1
